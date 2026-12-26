@@ -1,7 +1,8 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { Colors } from '@/constants/theme';
+import { Brand, Colors } from '@/constants/theme';
+import { LinearGradient } from 'expo-linear-gradient';
 
 interface WeeklyCalendarProps {
   selectedDate?: Date;
@@ -11,80 +12,77 @@ interface WeeklyCalendarProps {
 export const WeeklyCalendar = ({ selectedDate, onDateSelect }: WeeklyCalendarProps) => {
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme ?? 'light'];
+  const isDark = colorScheme === 'dark';
 
-  // Get current date
   const today = new Date();
   const currentDay = today.getDate();
   const currentMonth = today.getMonth();
   const currentYear = today.getFullYear();
 
-  // Get the start of the week (Monday)
   const getStartOfWeek = (date: Date): Date => {
     const d = new Date(date);
     const day = d.getDay();
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1); // Adjust when day is Sunday
+    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
     return new Date(d.setDate(diff));
   };
 
   const startOfWeek = getStartOfWeek(today);
   const weekDays: Date[] = [];
-  
-  // Generate dates for the week (Monday to Sunday)
   for (let i = 0; i < 7; i++) {
     const date = new Date(startOfWeek);
     date.setDate(startOfWeek.getDate() + i);
     weekDays.push(date);
   }
 
-  // Day abbreviations
   const dayAbbreviations = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
-      {/* Days of week row */}
-      <View style={styles.daysRow}>
-        {dayAbbreviations.map((day, index) => (
-          <View key={index} style={styles.dayColumn}>
-            <Text style={[styles.dayLabel, { color: colors.icon }]}>{day}</Text>
-          </View>
-        ))}
-      </View>
-
-      {/* Dates row */}
-      <View style={styles.datesRow}>
+    <View style={styles.container}>
+      <View style={styles.row}>
         {weekDays.map((date, index) => {
           const dateNum = date.getDate();
-          const isToday = 
-            dateNum === currentDay && 
-            date.getMonth() === currentMonth && 
+          const isToday =
+            dateNum === currentDay &&
+            date.getMonth() === currentMonth &&
             date.getFullYear() === currentYear;
-          
           const isSelected = selectedDate
             ? dateNum === selectedDate.getDate() &&
               date.getMonth() === selectedDate.getMonth() &&
               date.getFullYear() === selectedDate.getFullYear()
             : isToday;
 
+          const showHighlight = isSelected;
+
           return (
             <TouchableOpacity
               key={index}
-              style={[
-                styles.dateColumn,
-                isSelected && styles.selectedDateColumn,
-              ]}
+              style={styles.daySlot}
               onPress={() => onDateSelect?.(date)}
               activeOpacity={0.7}
             >
-              <Text
-                style={[
-                  styles.dateText,
-                  { color: colors.text },
-                  (isToday || isSelected) && styles.todayDateText,
-                ]}
-              >
-                {dateNum}
+              <Text style={[styles.dayLabel, { color: colors.icon }]}>
+                {dayAbbreviations[index]}
               </Text>
-              {(isToday || isSelected) && <View style={styles.todayIndicator} />}
+              {showHighlight ? (
+                <LinearGradient
+                  colors={[...Brand.gradientShort]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.dateCircleGradient}
+                >
+                  <Text style={styles.dateTextSelected}>{dateNum}</Text>
+                </LinearGradient>
+              ) : (
+                <View
+                  style={[
+                    styles.dateCircle,
+                    isToday && { borderColor: Brand.primary + '60', borderWidth: 1.5 },
+                    { backgroundColor: isDark ? Brand.darkElevated : colors.icon + '0A' },
+                  ]}
+                >
+                  <Text style={[styles.dateText, { color: colors.text }]}>{dateNum}</Text>
+                </View>
+              )}
             </TouchableOpacity>
           );
         })}
@@ -93,57 +91,47 @@ export const WeeklyCalendar = ({ selectedDate, onDateSelect }: WeeklyCalendarPro
   );
 };
 
+const CIRCLE = 40;
+
 const styles = StyleSheet.create({
   container: {
-    paddingVertical: 20,
-    paddingHorizontal: 12,
-    marginBottom: 16,
+    marginBottom: 12,
   },
-  daysRow: {
+  row: {
     flexDirection: 'row',
-    justifyContent: 'space-around',
-    marginBottom: 16,
-    paddingHorizontal: 4,
+    justifyContent: 'space-between',
   },
-  dayColumn: {
+  daySlot: {
     flex: 1,
     alignItems: 'center',
+    gap: 6,
   },
   dayLabel: {
-    fontSize: 13,
-    fontWeight: '500',
-    opacity: 0.7,
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.2,
   },
-  datesRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    paddingHorizontal: 4,
-  },
-  dateColumn: {
-    flex: 1,
+  dateCircle: {
+    width: CIRCLE,
+    height: CIRCLE,
+    borderRadius: CIRCLE / 2,
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
-    minHeight: 50,
-    paddingVertical: 8,
-    borderRadius: 8,
   },
-  selectedDateColumn: {
-    backgroundColor: 'rgba(255, 140, 66, 0.15)',
+  dateCircleGradient: {
+    width: CIRCLE,
+    height: CIRCLE,
+    borderRadius: CIRCLE / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   dateText: {
-    fontSize: 17,
-    fontWeight: '400',
+    fontSize: 15,
+    fontWeight: '600',
   },
-  todayDateText: {
-    fontSize: 20,
-    fontWeight: '700',
-  },
-  todayIndicator: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#4CAF50',
-    marginTop: 6,
+  dateTextSelected: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#FFFFFF',
   },
 });

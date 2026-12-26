@@ -1,6 +1,5 @@
 /**
- * Production-ready logger utility
- * Only logs in development mode
+ * Logger utility — verbose in development, errors always emitted.
  */
 
 const isDev = __DEV__;
@@ -17,7 +16,6 @@ export const logger = {
     }
   },
   error: (...args: unknown[]) => {
-    // Always log errors, even in production (for crash reporting)
     console.error(...args);
   },
   info: (...args: unknown[]) => {

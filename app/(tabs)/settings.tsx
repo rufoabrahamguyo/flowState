@@ -9,15 +9,19 @@ import {
   Alert,
   Platform,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, Href } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { Image } from 'expo-image';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { Colors } from '@/constants/theme';
-import { AuthService, User } from '@/utils/auth';
+import { Brand, Colors } from '@/constants/theme';
+import { AuthService, getAuthErrorMessage, User } from '@/utils/auth';
 import { logger } from '@/utils/logger';
 import { Validation } from '@/utils/validation';
+import { useSubscription } from '@/contexts/SubscriptionContext';
+import { CalendarConnect } from '@/components/CalendarConnect';
+import { PRO_PRICE_MONTHLY } from '@/constants/subscription';
+import { LinearGradient } from 'expo-linear-gradient';
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -29,6 +33,7 @@ export default function SettingsScreen() {
   const [photoUri, setPhotoUri] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState(false);
+  const { isPro, proExpiresAt } = useSubscription();
 
   useEffect(() => {
     loadUser();
@@ -103,12 +108,29 @@ export default function SettingsScreen() {
         photoUri: photoUri,
       };
 
-      await AuthService.setCurrentUser(updatedUser);
-      setUser(updatedUser);
+      const { cloudSynced } = await AuthService.setCurrentUser(updatedUser);
+      const refreshedUser = await AuthService.getCurrentUser();
+      if (refreshedUser) {
+        setUser(refreshedUser);
+        setUsername(refreshedUser.username);
+        setPhotoUri(refreshedUser.photoUri);
+      } else {
+        setUser(updatedUser);
+      }
       setEditing(false);
-      Alert.alert('Success', 'Profile updated successfully');
+
+      if (cloudSynced) {
+        Alert.alert('Success', 'Profile updated successfully');
+      } else {
+        Alert.alert(
+          'Profile saved',
+          __DEV__
+            ? 'Saved locally. To sync to cloud, configure Supabase.'
+            : 'Your profile has been saved on this device.'
+        );
+      }
     } catch (error) {
-      Alert.alert('Error', 'Failed to update profile. Please try again.');
+      Alert.alert('Error', getAuthErrorMessage(error));
       logger.error('Error updating profile:', error);
     } finally {
       setLoading(false);
@@ -262,7 +284,7 @@ export default function SettingsScreen() {
 
             {editing ? (
               <TouchableOpacity
-                style={[styles.saveButton, { backgroundColor: '#FF8C42' }]}
+                style={[styles.saveButton, { backgroundColor: Brand.primary }]}
                 onPress={handleSave}
                 disabled={loading}
               >
@@ -280,6 +302,54 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             )}
           </View>
+        </View>
+
+        {/* Pro Section */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>FlowState Pro</Text>
+          {isPro ? (
+            <View style={[styles.proCard, { borderColor: Brand.cyan + '40' }]}>
+              <Ionicons name="diamond" size={24} color={Brand.cyan} />
+              <View style={styles.proCopy}>
+                <Text style={[styles.proTitle, { color: colors.text }]}>Pro Active</Text>
+                {proExpiresAt && (
+                  <Text style={[styles.proExpiry, { color: colors.icon }]}>
+                    Renews {new Date(proExpiresAt).toLocaleDateString()}
+                  </Text>
+                )}
+              </View>
+              <TouchableOpacity onPress={() => router.push('/paywall' as Href)}>
+                <Text style={[styles.manageLink, { color: Brand.primary }]}>Manage</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <TouchableOpacity onPress={() => router.push('/paywall' as Href)} activeOpacity={0.9}>
+              <LinearGradient
+                colors={Brand.gradientShort as unknown as [string, string]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.upgradeCard}
+              >
+                <Ionicons name="sparkles" size={24} color="#FFFFFF" />
+                <View style={styles.proCopy}>
+                  <Text style={styles.upgradeTitle}>Upgrade to Pro</Text>
+                  <Text style={styles.upgradeDesc}>
+                    AI planner, calendar sync & more — ${PRO_PRICE_MONTHLY.toFixed(2)}/mo
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={22} color="#FFFFFF" />
+              </LinearGradient>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {/* Integrations */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>Integrations</Text>
+          <CalendarConnect
+            colors={colors}
+            onUpgrade={() => router.push('/paywall' as Href)}
+          />
         </View>
 
         {/* Account Info Section */}
@@ -383,7 +453,7 @@ const styles = StyleSheet.create({
     padding: 24,
     marginBottom: 24,
     borderRadius: 16,
-    backgroundColor: 'rgba(255, 140, 66, 0.1)',
+    backgroundColor: 'rgba(58, 134, 255, 0.1)',
   },
   avatarContainer: {
     position: 'relative',
@@ -529,4 +599,25 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
   },
+  proCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 16,
+    gap: 12,
+  },
+  proCopy: { flex: 1 },
+  proTitle: { fontSize: 16, fontWeight: '700' },
+  proExpiry: { fontSize: 13, marginTop: 2 },
+  manageLink: { fontSize: 14, fontWeight: '600' },
+  upgradeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    padding: 18,
+    gap: 12,
+  },
+  upgradeTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '700' },
+  upgradeDesc: { color: '#FFFFFFCC', fontSize: 13, marginTop: 2 },
 });

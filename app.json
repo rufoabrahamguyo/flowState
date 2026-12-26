@@ -12,7 +12,6 @@
       "supportsTablet": true,
       "infoPlist": {
         "UIBackgroundModes": [
-          "remote-notification",
           "remote-notification"
         ]
       },
@@ -20,7 +19,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#000000",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -39,11 +38,11 @@
         "expo-splash-screen",
         {
           "image": "./assets/images/splash-logo.png",
-          "imageWidth": 200,
+          "imageWidth": 150,
           "resizeMode": "contain",
-          "backgroundColor": "#2C2C2E",
+          "backgroundColor": "#000000",
           "dark": {
-            "backgroundColor": "#2C2C2E"
+            "backgroundColor": "#000000"
           }
         }
       ],
@@ -51,7 +50,7 @@
         "expo-notifications",
         {
           "icon": "./assets/images/icon.png",
-          "color": "#ffffff",
+          "color": "#3A86FF",
           "sounds": []
         }
       ],
@@ -59,7 +58,14 @@
         "expo-image-picker",
         {
           "photosPermission": "The app needs access to your photos to set your profile picture.",
-          "cameraPermission": "The app needs access to your camera to take a profile picture."
+          "cameraPermission": "FlowState uses your camera to take your profile picture and check-in photos."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "FlowState uses your camera to post daily check-in photos to your squads.",
+          "recordAudioAndroid": false
         }
       ]
     ],

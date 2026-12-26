@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -9,17 +9,22 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  Dimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import * as Google from 'expo-auth-session/providers/google';
-import { makeRedirectUri } from 'expo-auth-session';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { Colors } from '@/constants/theme';
-import { AuthService } from '@/utils/auth';
+import { Brand, Colors } from '@/constants/theme';
+import { AuthService, getAuthErrorMessage } from '@/utils/auth';
+import { isSupabaseConfigured } from '@/lib/supabase';
+import { GoogleLogo } from '@/components/GoogleLogo';
 import { logger } from '@/utils/logger';
 import { Validation } from '@/utils/validation';
+
+const { height } = Dimensions.get('window');
 
 // Complete the auth session when the browser closes
 WebBrowser.maybeCompleteAuthSession();
@@ -34,24 +39,16 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const googleClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
+  const googleSignInEnabled = isSupabaseConfigured || Boolean(googleClientId);
 
   const [request, response, promptAsync] = Google.useAuthRequest({
-    expoClientId: 'YOUR_EXPO_CLIENT_ID',
-    iosClientId: 'YOUR_IOS_CLIENT_ID',
-    androidClientId: 'YOUR_ANDROID_CLIENT_ID',
+    clientId: googleClientId,
+    iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
+    androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
   });
 
-  React.useEffect(() => {
-    if (response?.type === 'success') {
-      const { authentication } = response;
-      handleGoogleAuthSuccess(authentication?.accessToken);
-    } else if (response?.type === 'error') {
-      Alert.alert('Error', 'Google sign-in failed. Please try again.');
-      setGoogleLoading(false);
-    }
-  }, [response]);
-
-  const handleGoogleAuthSuccess = async (accessToken: string | null | undefined) => {
+  const handleDevGoogleAuthSuccess = useCallback(async (accessToken: string | null | undefined) => {
     if (!accessToken) {
       Alert.alert('Error', 'Failed to get access token');
       setGoogleLoading(false);
@@ -59,35 +56,55 @@ export default function LoginScreen() {
     }
 
     try {
-      // In a real app, you would verify the token with your backend
-      // For now, we'll use mock user data
-      // You can decode the token or call Google's userinfo endpoint
       const userInfoResponse = await fetch(
         `https://www.googleapis.com/oauth2/v2/userinfo?access_token=${accessToken}`
       );
       const userInfo = await userInfoResponse.json();
-      
-      const user = await AuthService.signInWithGoogle(userInfo.email, userInfo.name);
-      logger.log('User signed in with Google:', user);
-      
+
+      await AuthService.signInWithGoogle(userInfo.email, userInfo.name);
       await new Promise(resolve => setTimeout(resolve, 300));
-      router.replace('/(tabs)/habits');
+      router.replace('/(tabs)/squads');
     } catch (error) {
       Alert.alert('Error', 'Failed to sign in with Google. Please try again.');
       logger.error(error);
     } finally {
       setGoogleLoading(false);
     }
-  };
+  }, [router]);
+
+  React.useEffect(() => {
+    if (isSupabaseConfigured) return;
+    if (response?.type === 'success') {
+      const { authentication } = response;
+      handleDevGoogleAuthSuccess(authentication?.accessToken);
+    } else if (response?.type === 'error') {
+      Alert.alert('Error', 'Google sign-in failed. Please try again.');
+      setGoogleLoading(false);
+    }
+  }, [handleDevGoogleAuthSuccess, response]);
 
   const handleGoogleSignIn = async () => {
+    if (!googleSignInEnabled) {
+      Alert.alert('Unavailable', 'Google sign-in is not configured for this build.');
+      return;
+    }
+
     setGoogleLoading(true);
     try {
-      await promptAsync();
+      if (isSupabaseConfigured) {
+        await AuthService.signInWithGoogleOAuth();
+        router.replace('/(tabs)/squads');
+      } else {
+        await promptAsync();
+      }
     } catch (error) {
-      Alert.alert('Error', 'Failed to start Google sign-in. Please try again.');
+      Alert.alert('Error', getAuthErrorMessage(error));
       logger.error(error);
       setGoogleLoading(false);
+    } finally {
+      if (isSupabaseConfigured) {
+        setGoogleLoading(false);
+      }
     }
   };
 
@@ -126,55 +143,48 @@ export default function LoginScreen() {
 
     try {
       if (isSignUp) {
-        const user = await AuthService.signUp(
+        const { user, needsEmailConfirmation } = await AuthService.signUp(
           Validation.sanitizeString(email),
           Validation.sanitizeString(username, 20),
           password
         );
-        logger.log('User signed up:', user);
-        // Verify user was saved and wait for AsyncStorage to persist
-        const savedUser = await AuthService.getCurrentUser();
-        logger.log('Verified saved user:', savedUser);
-        
-        if (!savedUser) {
-          Alert.alert('Error', 'Failed to save user. Please try again.');
-          setLoading(false);
+        logger.log('User signed up', { needsEmailConfirmation });
+
+        if (needsEmailConfirmation) {
+          Alert.alert(
+            'Check your email',
+            `We sent a confirmation link to ${user.email}. Open it to verify your account, then sign in here.`,
+            [{ text: 'OK', onPress: () => setIsSignUp(false) }]
+          );
           return;
         }
-        
-        // Ensure the user is persisted before navigation
+
+        const savedUser = await AuthService.getCurrentUser();
+        logger.log('Verified saved user:', Boolean(savedUser));
+
+        if (!savedUser) {
+          Alert.alert('Error', 'Account created but sign-in failed. Please try signing in.');
+          setIsSignUp(false);
+          return;
+        }
+
         await new Promise(resolve => setTimeout(resolve, 100));
-        
-        // Navigate to habits - the root layout will handle authentication state
-        router.replace('/(tabs)/habits');
+        router.replace('/(tabs)/squads');
       } else {
         const user = await AuthService.signIn(
           Validation.sanitizeString(email),
           password
         );
         if (user) {
-          logger.log('User signed in:', user);
-          // Verify user was saved
-          const savedUser = await AuthService.getCurrentUser();
-          logger.log('Verified saved user:', savedUser);
-          
-          if (!savedUser) {
-            Alert.alert('Error', 'Failed to sign in. Please try again.');
-            setLoading(false);
-            return;
-          }
-          
-          // Ensure the user is persisted before navigation
+          logger.log('User signed in');
           await new Promise(resolve => setTimeout(resolve, 100));
-          
-          // Navigate to habits - the root layout will handle authentication state
-          router.replace('/(tabs)/habits');
+          router.replace('/(tabs)/squads');
         } else {
           Alert.alert('Error', 'Invalid email or password. Please sign up first.');
         }
       }
     } catch (error) {
-      Alert.alert('Error', 'Something went wrong. Please try again.');
+      Alert.alert('Error', getAuthErrorMessage(error));
       logger.error(error);
     } finally {
       setLoading(false);
@@ -186,13 +196,25 @@ export default function LoginScreen() {
       style={[styles.container, { backgroundColor: colors.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
+      {/* Hero */}
+      <LinearGradient
+        colors={Brand.gradient as unknown as [string, string, string]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.hero}
+      >
+        <Ionicons name="flame" size={44} color="#FFFFFF" style={styles.heroIcon} />
+        <Text style={styles.heroTitle}>FlowState</Text>
+        <Text style={styles.heroTagline}>Flow starts here</Text>
+      </LinearGradient>
+
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.form}>
           <Text style={[styles.title, { color: colors.text }]}>
-            {isSignUp ? 'Create Account' : 'Welcome Back'}
+            {isSignUp ? 'Create account' : 'Welcome back'}
           </Text>
           <Text style={[styles.subtitle, { color: colors.icon }]}>
             {isSignUp
@@ -240,31 +262,39 @@ export default function LoginScreen() {
           </View>
 
           <TouchableOpacity
-            style={[styles.submitButton, { backgroundColor: '#FF8C42' }]}
+            style={[styles.submitButton, { backgroundColor: Brand.primary }]}
             onPress={handleSubmit}
             disabled={loading}
+            accessibilityRole="button"
+            accessibilityLabel={isSignUp ? 'Sign up' : 'Sign in'}
           >
             <Text style={styles.submitButtonText}>
               {loading ? 'Loading...' : isSignUp ? 'Sign Up' : 'Sign In'}
             </Text>
           </TouchableOpacity>
 
-          <View style={styles.divider}>
-            <View style={[styles.dividerLine, { backgroundColor: colors.icon + '40' }]} />
-            <Text style={[styles.dividerText, { color: colors.icon }]}>OR</Text>
-            <View style={[styles.dividerLine, { backgroundColor: colors.icon + '40' }]} />
-          </View>
+          {googleSignInEnabled && (
+            <>
+              <View style={styles.divider}>
+                <View style={[styles.dividerLine, { backgroundColor: colors.icon + '40' }]} />
+                <Text style={[styles.dividerText, { color: colors.icon }]}>OR</Text>
+                <View style={[styles.dividerLine, { backgroundColor: colors.icon + '40' }]} />
+              </View>
 
-          <TouchableOpacity
-            style={[styles.googleButton, { borderColor: colors.icon + '40' }]}
-            onPress={handleGoogleSignIn}
-            disabled={googleLoading || loading}
-          >
-            <Ionicons name="logo-google" size={20} color={colors.text} style={styles.googleIcon} />
-            <Text style={[styles.googleButtonText, { color: colors.text }]}>
-              {googleLoading ? 'Loading...' : 'Continue with Google'}
-            </Text>
-          </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.googleButton, { borderColor: colors.icon + '40' }]}
+                onPress={handleGoogleSignIn}
+                disabled={(!isSupabaseConfigured && !request) || googleLoading || loading}
+                accessibilityRole="button"
+                accessibilityLabel="Continue with Google"
+              >
+                <GoogleLogo size={20} />
+                <Text style={[styles.googleButtonText, { color: colors.text }]}>
+                  {googleLoading ? 'Loading...' : 'Continue with Google'}
+                </Text>
+              </TouchableOpacity>
+            </>
+          )}
 
           <TouchableOpacity
             onPress={() => setIsSignUp(!isSignUp)}
@@ -286,24 +316,43 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
+  hero: {
+    height: height * 0.30,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroIcon: {
+    marginBottom: 8,
+  },
+  heroTitle: {
+    color: '#FFFFFF',
+    fontSize: 34,
+    fontWeight: '900',
+    letterSpacing: -0.5,
+  },
+  heroTagline: {
+    color: 'rgba(255,255,255,0.78)',
+    fontSize: 15,
+    fontWeight: '500',
+    marginTop: 4,
+  },
   scrollContent: {
     flexGrow: 1,
-    justifyContent: 'center',
-    padding: 20,
+    padding: 24,
+    paddingTop: 28,
   },
   form: {
     width: '100%',
   },
   title: {
-    fontSize: 28,
-    fontWeight: 'bold',
-    marginBottom: 8,
-    textAlign: 'center',
+    fontSize: 26,
+    fontWeight: '800',
+    marginBottom: 6,
+    letterSpacing: -0.3,
   },
   subtitle: {
     fontSize: 14,
-    marginBottom: 32,
-    textAlign: 'center',
+    marginBottom: 28,
   },
   inputContainer: {
     flexDirection: 'row',
@@ -323,20 +372,21 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   submitButton: {
-    borderRadius: 12,
-    padding: 16,
+    borderRadius: 14,
+    padding: 17,
     alignItems: 'center',
     marginTop: 8,
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 3.84,
+    elevation: 8,
+    shadowColor: Brand.primary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
   },
   submitButtonText: {
     color: '#FFFFFF',
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: '700',
+    letterSpacing: 0.2,
   },
   divider: {
     flexDirection: 'row',
@@ -359,9 +409,7 @@ const styles = StyleSheet.create({
     padding: 16,
     borderWidth: 1,
     marginTop: 8,
-  },
-  googleIcon: {
-    marginRight: 12,
+    gap: 12,
   },
   googleButtonText: {
     fontSize: 16,

@@ -12,35 +12,49 @@ import {
   Platform,
   Share,
 } from 'react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import QRCode from 'react-native-qrcode-svg';
 import * as Sharing from 'expo-sharing';
 import * as Clipboard from 'expo-clipboard';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { Colors } from '@/constants/theme';
-import { FriendsService, Friend } from '@/utils/auth';
-import { AuthService, User } from '@/utils/auth';
+import { Brand, Colors } from '@/constants/theme';
+import { AuthService, Friend, FriendsService } from '@/utils/auth';
+import { AccountabilitySection } from '@/components/AccountabilitySection';
+import { AccountabilityService, AccountabilityPair } from '@/utils/accountability';
+import { StorageService } from '@/utils/storage';
+import { useSubscription } from '@/contexts/SubscriptionContext';
+import { PaywallModal } from '@/components/PaywallModal';
+import { ProFeature } from '@/constants/subscription';
 import { logger } from '@/utils/logger';
 
 export default function FriendsScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ addUserId?: string; addUsername?: string }>();
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme ?? 'light'];
+  const insets = useSafeAreaInsets();
+  const { isPro } = useSubscription();
   const [friends, setFriends] = useState<Friend[]>([]);
+  const [accountabilityPairs, setAccountabilityPairs] = useState<AccountabilityPair[]>([]);
+  const [paywallVisible, setPaywallVisible] = useState(false);
+  const [paywallFeature, setPaywallFeature] = useState<ProFeature>('accountability');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Friend[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [shareLink, setShareLink] = useState('');
 
   const loadFriends = useCallback(async () => {
     const loadedFriends = await FriendsService.getFriends();
-    // Sort by current streak (highest first)
     loadedFriends.sort((a, b) => b.currentStreak - a.currentStreak);
     setFriends(loadedFriends);
+
+    const tasks = await StorageService.getTasks();
+    const pairs = await AccountabilityService.getPairs(tasks);
+    setAccountabilityPairs(pairs);
   }, []);
 
   useEffect(() => {
@@ -48,9 +62,37 @@ export default function FriendsScreen() {
     loadCurrentUser();
   }, [loadFriends]);
 
+  useEffect(() => {
+    const addUserId = params.addUserId;
+    const addUsername = params.addUsername;
+    if (!addUserId) return;
+
+    const addFromDeepLink = async () => {
+      const currentUser = await AuthService.getCurrentUser();
+      if (!currentUser || currentUser.id === addUserId) return;
+
+      const friend: Friend = {
+        id: addUserId,
+        username: addUsername || 'friend',
+        email: '',
+        currentStreak: 0,
+        bestStreak: 0,
+      };
+
+      try {
+        await FriendsService.addFriend(friend);
+        await loadFriends();
+        Alert.alert('Friend added!', `${friend.username} is now on your friends list.`);
+      } catch {
+        // may already be friends
+      }
+    };
+
+    addFromDeepLink();
+  }, [params.addUserId, params.addUsername, loadFriends]);
+
   const loadCurrentUser = async () => {
     const user = await AuthService.getCurrentUser();
-    setCurrentUser(user);
     if (user) {
       // Generate shareable link with user ID
       const link = `flowstate://add-friend?userId=${user.id}&username=${encodeURIComponent(user.username)}`;
@@ -111,6 +153,62 @@ export default function FriendsScreen() {
     );
   };
 
+  const handleInviteAccountability = async (friend: Friend) => {
+    if (!isPro) {
+      setPaywallFeature('accountability');
+      setPaywallVisible(true);
+      return;
+    }
+
+    const tasks = await StorageService.getTasks();
+    const habits = tasks.filter(t => !t.type || t.type === 'habit');
+    if (habits.length === 0) {
+      Alert.alert('No habits', 'Create a habit first, then share it with a partner.');
+      return;
+    }
+
+    const activePairs = AccountabilityService.getActivePairs(accountabilityPairs);
+    if (activePairs.length >= 1) {
+      Alert.alert('Limit reached', 'Pro includes one accountability partner. Remove the current pair to add another.');
+      return;
+    }
+
+    Alert.alert(
+      'Share habit',
+      `Pick a habit to track with ${friend.username}`,
+      [
+        ...habits.slice(0, 5).map(h => ({
+          text: h.name,
+          onPress: async () => {
+            const ok = await AccountabilityService.invitePartner(h.id, h.name, friend.id);
+            if (ok) {
+              Alert.alert('Invite sent!', `${friend.username} will see the invite.`);
+              await loadFriends();
+            } else {
+              Alert.alert('Error', 'Could not send invite.');
+            }
+          },
+        })),
+        { text: 'Cancel', style: 'cancel' },
+      ]
+    );
+  };
+
+  const handleAcceptInvite = async (pairId: string) => {
+    await AccountabilityService.respondToInvite(pairId, true);
+    await loadFriends();
+  };
+
+  const handleDeclineInvite = async (pairId: string) => {
+    await AccountabilityService.respondToInvite(pairId, false);
+    await loadFriends();
+  };
+
+  const handleRemovePair = async (pairId: string) => {
+    await AccountabilityService.removePair(pairId);
+    await loadFriends();
+  };
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     await loadFriends();
@@ -157,7 +255,7 @@ export default function FriendsScreen() {
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <ScrollView
         style={styles.scrollView}
-        contentContainerStyle={styles.contentContainer}
+        contentContainerStyle={[styles.contentContainer, { paddingTop: insets.top + 16 }]}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
@@ -165,9 +263,23 @@ export default function FriendsScreen() {
         <View style={styles.header}>
           <Text style={[styles.title, { color: colors.text }]}>Friends</Text>
           <Text style={[styles.subtitle, { color: colors.icon }]}>
-            Compete with friends and stay motivated
+            Compete and stay accountable
           </Text>
         </View>
+
+        <AccountabilitySection
+          pairs={AccountabilityService.getActivePairs(accountabilityPairs)}
+          pendingInvites={AccountabilityService.getPendingInvites(accountabilityPairs)}
+          colors={colors}
+          isPro={isPro}
+          onAccept={handleAcceptInvite}
+          onDecline={handleDeclineInvite}
+          onRemove={handleRemovePair}
+          onUpgrade={() => {
+            setPaywallFeature('accountability');
+            setPaywallVisible(true);
+          }}
+        />
 
         <View style={[styles.searchContainer, { backgroundColor: colors.background, borderColor: colors.icon + '40' }]}>
           <Ionicons name="search-outline" size={20} color={colors.icon} />
@@ -198,8 +310,8 @@ export default function FriendsScreen() {
                 style={[styles.friendCard, { backgroundColor: colors.background, borderColor: colors.icon + '20' }]}
               >
                 <View style={styles.friendInfo}>
-                  <View style={[styles.avatar, { backgroundColor: '#FF8C42' + '30' }]}>
-                    <Text style={[styles.avatarText, { color: '#FF8C42' }]}>
+                  <View style={[styles.avatar, { backgroundColor: Brand.primary + '30' }]}>
+                    <Text style={[styles.avatarText, { color: Brand.primary }]}>
                       {user.username.charAt(0).toUpperCase()}
                     </Text>
                   </View>
@@ -211,7 +323,7 @@ export default function FriendsScreen() {
                   </View>
                 </View>
                 <TouchableOpacity
-                  style={[styles.addButton, { backgroundColor: '#FF8C42' }]}
+                  style={[styles.addButton, { backgroundColor: Brand.primary }]}
                   onPress={() => handleAddFriend(user)}
                 >
                   <Ionicons name="add" size={20} color="#FFFFFF" />
@@ -232,8 +344,8 @@ export default function FriendsScreen() {
                 style={[styles.friendCard, { backgroundColor: colors.background, borderColor: colors.icon + '20' }]}
               >
                 <View style={styles.friendInfo}>
-                  <View style={[styles.avatar, { backgroundColor: '#FF8C42' + '30' }]}>
-                    <Text style={[styles.avatarText, { color: '#FF8C42' }]}>
+                  <View style={[styles.avatar, { backgroundColor: Brand.primary + '30' }]}>
+                    <Text style={[styles.avatarText, { color: Brand.primary }]}>
                       {friend.username.charAt(0).toUpperCase()}
                     </Text>
                   </View>
@@ -250,6 +362,14 @@ export default function FriendsScreen() {
                 >
                   <Ionicons name="trash-outline" size={20} color={colors.icon} />
                 </TouchableOpacity>
+                {isPro && (
+                  <TouchableOpacity
+                    onPress={() => handleInviteAccountability(friend)}
+                    style={[styles.pairBtn, { backgroundColor: Brand.purple + '15' }]}
+                  >
+                    <Ionicons name="people" size={18} color={Brand.purple} />
+                  </TouchableOpacity>
+                )}
               </View>
             ))}
           </View>
@@ -338,7 +458,7 @@ export default function FriendsScreen() {
                   </TouchableOpacity>
                 </View>
                 <TouchableOpacity
-                  style={[styles.shareButton, { backgroundColor: '#FF8C42' }]}
+                  style={[styles.shareButton, { backgroundColor: Brand.primary }]}
                   onPress={handleShareLink}
                 >
                   <Ionicons name="share-social" size={20} color="#FFFFFF" />
@@ -358,6 +478,13 @@ export default function FriendsScreen() {
           </ScrollView>
         </View>
       </Modal>
+
+      <PaywallModal
+        visible={paywallVisible}
+        onClose={() => setPaywallVisible(false)}
+        feature={paywallFeature}
+        colors={colors}
+      />
     </View>
   );
 }
@@ -370,19 +497,21 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingBottom: 130,
   },
   header: {
-    marginTop: 20,
-    marginBottom: 24,
+    marginBottom: 20,
   },
   title: {
-    fontSize: 32,
-    fontWeight: 'bold',
-    marginBottom: 4,
+    fontSize: 30,
+    fontWeight: '800',
+    letterSpacing: -0.5,
+    marginBottom: 2,
   },
   subtitle: {
-    fontSize: 16,
+    fontSize: 14,
+    fontWeight: '500',
   },
   searchContainer: {
     flexDirection: 'row',
@@ -456,6 +585,14 @@ const styles = StyleSheet.create({
   removeButton: {
     padding: 8,
   },
+  pairBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 4,
+  },
   emptyState: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -474,18 +611,18 @@ const styles = StyleSheet.create({
   fab: {
     position: 'absolute',
     right: 20,
-    bottom: 20,
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: '#FF8C42',
+    bottom: 100,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: Brand.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 8,
-    shadowColor: '#000',
+    elevation: 10,
+    shadowColor: Brand.primary,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4.65,
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
   },
   modalOverlay: {
     flex: 1,

@@ -1,7 +1,9 @@
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
+import type { DailyTriggerInput, DateTriggerInput, WeeklyTriggerInput } from 'expo-notifications';
 import { Task } from './storage';
 import { logger } from './logger';
+import { buildTodoNotificationDate, jsDayToExpoWeekday } from './time';
 
 // Safely import notifications - may fail in Expo Go
 let Notifications: typeof import('expo-notifications') | null = null;
@@ -12,14 +14,11 @@ const isExpoGo = Constants.executionEnvironment === 'storeClient';
 const isAndroidExpoGo = isExpoGo && Platform.OS === 'android';
 
 if (!isAndroidExpoGo) {
-  // Only require notifications if NOT in Expo Go on Android (to avoid error logs)
   try {
-    // Try to import notifications using require to catch errors at module load
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     Notifications = require('expo-notifications') as typeof import('expo-notifications');
     notificationsAvailable = true;
-    
-    // Set notification handler only if available
+
     try {
       Notifications.setNotificationHandler({
         handleNotification: async () => ({
@@ -30,28 +29,31 @@ if (!isAndroidExpoGo) {
           shouldShowList: true,
         }),
       });
-    } catch (error) {
-      // Silently handle - notifications may not be available
+    } catch {
       notificationsAvailable = false;
     }
-  } catch (error) {
-    // Notifications module failed to load
+  } catch {
     notificationsAvailable = false;
   }
 } else {
-  // Notifications not supported in Expo Go on Android SDK 53+
-  // Don't require the module to avoid error logs
   notificationsAvailable = false;
 }
 
-// Check if notifications are available
-const isNotificationsAvailable = () => {
-  return notificationsAvailable && Notifications !== null;
+const isNotificationsAvailable = () => notificationsAvailable && Notifications !== null;
+
+const parseScheduledTime = (scheduledTime: string): { hour: number; minute: number } | null => {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(scheduledTime);
+  if (!match) return null;
+
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+
+  return { hour, minute };
 };
 
 export const requestNotificationPermissions = async (): Promise<boolean> => {
   if (!isNotificationsAvailable() || !Notifications) {
-    // Silently return false - notifications not supported in Expo Go on Android
     return false;
   }
 
@@ -69,45 +71,80 @@ export const requestNotificationPermissions = async (): Promise<boolean> => {
         name: 'default',
         importance: Notifications.AndroidImportance.MAX,
         vibrationPattern: [0, 250, 250, 250],
-        lightColor: '#FF231F7C',
+        lightColor: '#3A86FF',
       });
     }
 
     return finalStatus === 'granted';
-  } catch (error) {
-    // Silently handle errors - notifications may not be available
+  } catch {
     return false;
   }
 };
 
 export const scheduleTaskNotification = async (task: Task): Promise<string | null> => {
   if (!isNotificationsAvailable() || !Notifications) {
-    // Silently return null - notifications not supported in Expo Go on Android
     return null;
   }
 
+  const parsed = parseScheduledTime(task.scheduledTime);
+  if (!parsed) {
+    logger.warn('Invalid scheduled time for task:', task.id, task.scheduledTime);
+    return null;
+  }
+
+  const { hour, minute } = parsed;
+  const content = {
+    title: task.name,
+    body: task.description || 'Time to complete your task!',
+    sound: true,
+    priority: Notifications.AndroidNotificationPriority.HIGH,
+  };
+
   try {
-    const [hours, minutes] = task.scheduledTime.split(':').map(Number);
-    
-    const trigger = {
-      type: Notifications.SchedulableTriggerInputTypes.DAILY,
-      hour: hours,
-      minute: minutes,
-    } as Notifications.DailyTriggerInput;
+    if (task.type === 'todo' && task.dueDate) {
+      const triggerDate = buildTodoNotificationDate(task.dueDate, task.scheduledTime);
+      if (!triggerDate || triggerDate <= new Date()) {
+        return null;
+      }
 
-    const notificationId = await Notifications.scheduleNotificationAsync({
-      content: {
-        title: task.name,
-        body: task.description || 'Time to complete your task!',
-        sound: true,
-        priority: Notifications.AndroidNotificationPriority.HIGH,
-      },
-      trigger,
-    });
+      const trigger: DateTriggerInput = {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: triggerDate,
+      };
 
-    return notificationId;
+      return await Notifications.scheduleNotificationAsync({ content, trigger });
+    }
+
+    const repeatDays =
+      task.repeatDays && task.repeatDays.length > 0
+        ? task.repeatDays
+        : [0, 1, 2, 3, 4, 5, 6];
+
+    let firstId: string | null = null;
+
+    if (repeatDays.length === 7) {
+      const trigger: DailyTriggerInput = {
+        type: Notifications.SchedulableTriggerInputTypes.DAILY,
+        hour,
+        minute,
+      };
+      firstId = await Notifications.scheduleNotificationAsync({ content, trigger });
+    } else {
+      for (const day of repeatDays) {
+        const trigger: WeeklyTriggerInput = {
+          type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+          weekday: jsDayToExpoWeekday(day),
+          hour,
+          minute,
+        };
+        const notificationId = await Notifications.scheduleNotificationAsync({ content, trigger });
+        if (!firstId) firstId = notificationId;
+      }
+    }
+
+    return firstId;
   } catch (error) {
-    // Silently handle errors - notifications may not be available
+    logger.warn('Failed to schedule notification for task:', task.id, error);
     return null;
   }
 };
@@ -138,8 +175,9 @@ export const cancelAllNotifications = async (): Promise<void> => {
 
 export const rescheduleAllNotifications = async (tasks: Task[]): Promise<void> => {
   await cancelAllNotifications();
-  await requestNotificationPermissions();
-  
+  const granted = await requestNotificationPermissions();
+  if (!granted) return;
+
   for (const task of tasks) {
     await scheduleTaskNotification(task);
   }

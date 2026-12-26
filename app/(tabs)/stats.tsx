@@ -10,22 +10,26 @@ import {
   Alert,
   RefreshControl,
 } from 'react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Sharing from 'expo-sharing';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { Colors } from '@/constants/theme';
+import { Brand, Colors } from '@/constants/theme';
 import { StorageService, Task } from '@/utils/storage';
 import { AuthService } from '@/utils/auth';
 import { StreakDisplay } from '@/components/StreakDisplay';
 import { ContributionGraph } from '@/components/ContributionGraph';
 import { LinearGradient } from 'expo-linear-gradient';
 import { logger } from '@/utils/logger';
+import { useSubscription } from '@/contexts/SubscriptionContext';
+import { FREE_LIMITS } from '@/constants/subscription';
 
 export default function StatsScreen() {
   const router = useRouter();
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme ?? 'light'];
+  const insets = useSafeAreaInsets();
   const [currentStreak, setCurrentStreak] = useState(0);
   const [bestStreak, setBestStreak] = useState(0);
   const [tasks, setTasks] = useState<Task[]>([]); // Today's tasks for Task History
@@ -33,6 +37,7 @@ export default function StatsScreen() {
   const [totalTasks, setTotalTasks] = useState(0);
   const [completedTasks, setCompletedTasks] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+  const { isPro, historyDays } = useSubscription();
 
   const loadStats = useCallback(async () => {
     try {
@@ -153,13 +158,14 @@ export default function StatsScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <ScrollView 
-        style={styles.scrollView} 
-        contentContainerStyle={styles.contentContainer}
+      <ScrollView
+        style={styles.scrollView}
+        contentContainerStyle={[styles.contentContainer, { paddingTop: insets.top + 16 }]}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
       >
+        <Text style={[styles.pageTitle, { color: colors.text }]}>Stats</Text>
         <StreakDisplay currentStreak={currentStreak} bestStreak={bestStreak} />
 
         <TouchableOpacity
@@ -196,12 +202,23 @@ export default function StatsScreen() {
           <View style={[styles.statCard, { backgroundColor: colors.background, borderColor: colors.icon + '20' }]}>
             <Ionicons name="trending-up" size={32} color={colors.tint} />
             <Text style={[styles.statValue, { color: colors.text }]}>{getCompletionRate()}%</Text>
-            <Text style={[styles.statLabel, { color: colors.icon }]}>Today's Rate</Text>
+            <Text style={[styles.statLabel, { color: colors.icon }]}>Today&apos;s Rate</Text>
           </View>
         </View>
 
         <View style={styles.historySection}>
           <Text style={[styles.sectionTitle, { color: colors.text }]}>Consistency History</Text>
+          {!isPro && (
+            <TouchableOpacity
+              style={[styles.historyBanner, { backgroundColor: Brand.primary + '10', borderColor: Brand.primary + '30' }]}
+              onPress={() => router.push('/paywall' as Href)}
+            >
+              <Ionicons name="lock-closed" size={16} color={Brand.primary} />
+              <Text style={[styles.historyBannerText, { color: colors.text }]}>
+                Free: {FREE_LIMITS.historyDays}-day view. Upgrade for full year.
+              </Text>
+            </TouchableOpacity>
+          )}
           {allTasks.length === 0 ? (
             <View style={styles.emptyState}>
               <Text style={[styles.emptyText, { color: colors.icon }]}>
@@ -210,7 +227,7 @@ export default function StatsScreen() {
             </View>
           ) : (
             <>
-              <ContributionGraph tasks={allTasks} daysToShow={365} />
+              <ContributionGraph tasks={allTasks} daysToShow={historyDays} />
               <Text style={[styles.sectionTitle, { color: colors.text, marginTop: 24 }]}>Task History</Text>
               {tasks.length === 0 ? (
                 <View style={styles.emptyState}>
@@ -281,8 +298,14 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
-    padding: 20,
-    paddingBottom: 40,
+    paddingHorizontal: 20,
+    paddingBottom: 130,
+  },
+  pageTitle: {
+    fontSize: 30,
+    fontWeight: '800',
+    letterSpacing: -0.5,
+    marginBottom: 4,
   },
   shareButton: {
     marginVertical: 16,
@@ -315,20 +338,26 @@ const styles = StyleSheet.create({
   statCard: {
     width: '30%',
     borderRadius: 16,
-    padding: 16,
+    padding: 14,
     alignItems: 'center',
     borderWidth: 1,
     marginBottom: 12,
+    elevation: 2,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
   },
   statValue: {
-    fontSize: 24,
-    fontWeight: 'bold',
+    fontSize: 26,
+    fontWeight: '800',
     marginTop: 8,
+    letterSpacing: -0.5,
   },
   statLabel: {
-    fontSize: 12,
+    fontSize: 11,
     marginTop: 4,
     textAlign: 'center',
+    fontWeight: '600',
   },
   historySection: {
     marginTop: 24,
@@ -337,6 +366,20 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '600',
     marginBottom: 16,
+  },
+  historyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  historyBannerText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
   },
   emptyState: {
     padding: 40,

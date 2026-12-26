@@ -6,30 +6,121 @@ import {
   ScrollView,
   RefreshControl,
   Dimensions,
+  TouchableOpacity,
+  Share,
+  Platform,
+  Alert,
+  Image,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import * as Sharing from 'expo-sharing';
+import * as Clipboard from 'expo-clipboard';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { Colors } from '@/constants/theme';
-import { FriendsService, Friend } from '@/utils/auth';
-import { AuthService, User } from '@/utils/auth';
-import { LinearGradient } from 'expo-linear-gradient';
+import { Brand, Colors } from '@/constants/theme';
+import { AuthService, Friend, FriendsService, User } from '@/utils/auth';
+import { UserAvatar } from '@/components/UserAvatar';
+import { InviteFriendsCard } from '@/components/InviteFriendsCard';
+import { logger } from '@/utils/logger';
 
 const { width } = Dimensions.get('window');
+const PODIUM_SLOT_WIDTH = (width - 48) / 3;
+
+type LeaderboardUser = {
+  id: string;
+  username: string;
+  currentStreak: number;
+  bestStreak: number;
+  photoUri?: string;
+  isCurrentUser: boolean;
+};
+
+const RANK_TAGLINES = ['Consistent Growth', 'Focus Master', 'Morning Star', 'On a Roll', 'Rising Star'];
+
+const PODIUM_CONFIG = {
+  1: { height: 100, borderColor: Brand.primary, blockColor: Brand.primary + '18', accent: Brand.primary },
+  2: { height: 72, borderColor: Brand.purple, blockColor: Brand.purple + '18', accent: Brand.purple },
+  3: { height: 56, borderColor: Brand.cyan, blockColor: Brand.cyan + '18', accent: Brand.cyan },
+} as const;
+
+function PodiumSlot({
+  user,
+  rank,
+  colors,
+}: {
+  user: LeaderboardUser;
+  rank: 1 | 2 | 3;
+  colors: (typeof Colors)['light'];
+}) {
+  const config = PODIUM_CONFIG[rank];
+  const avatarSize = rank === 1 ? 72 : 60;
+  const displayName = user.isCurrentUser ? user.username : user.username;
+
+  return (
+    <View style={styles.podiumSlot}>
+      <View style={styles.podiumAvatarWrap}>
+        {rank === 1 && (
+          <View style={[styles.crownBadge, { backgroundColor: Brand.primary }]}>
+            <Ionicons name="star" size={10} color="#FFFFFF" />
+          </View>
+        )}
+        <UserAvatar
+          key={`${user.id}-${user.photoUri ?? 'none'}`}
+          uri={user.photoUri}
+          name={user.username}
+          size={avatarSize}
+          borderColor={config.borderColor}
+          borderWidth={rank === 1 ? 4 : 3}
+          textColor={config.accent}
+        />
+        <View style={[styles.rankBadge, { backgroundColor: config.borderColor }]}>
+          <Text style={styles.rankBadgeText}>{rank}</Text>
+        </View>
+      </View>
+
+      <Text style={[styles.podiumName, { color: colors.text }]} numberOfLines={1}>
+        {displayName}
+      </Text>
+      <Text style={[styles.podiumStreak, { color: config.accent }]}>
+        🔥 {user.currentStreak}
+      </Text>
+
+      <View
+        style={[
+          styles.podiumBlock,
+          {
+            height: config.height,
+            backgroundColor: config.blockColor,
+            borderColor: config.borderColor + '30',
+          },
+        ]}
+      />
+    </View>
+  );
+}
 
 export default function PodiumScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme ?? 'light'];
   const [friends, setFriends] = useState<Friend[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [shareLink, setShareLink] = useState('');
 
   const loadData = useCallback(async () => {
     const user = await AuthService.getCurrentUser();
     setCurrentUser(user);
-    
+
+    if (user) {
+      setShareLink(
+        `flowstate://add-friend?userId=${user.id}&username=${encodeURIComponent(user.username)}`
+      );
+    }
+
     const loadedFriends = await FriendsService.getFriends();
-    // Sort by current streak (highest first)
     loadedFriends.sort((a, b) => b.currentStreak - a.currentStreak);
     setFriends(loadedFriends);
   }, []);
@@ -50,190 +141,191 @@ export default function PodiumScreen() {
     setRefreshing(false);
   }, [loadData]);
 
-  // Combine current user with friends for leaderboard
-  const leaderboard = currentUser
+  const leaderboard: LeaderboardUser[] = currentUser
     ? [
         {
           id: currentUser.id,
           username: currentUser.username,
           currentStreak: currentUser.currentStreak,
           bestStreak: currentUser.bestStreak,
+          photoUri: currentUser.photoUri,
           isCurrentUser: true,
         },
         ...friends.map(f => ({ ...f, isCurrentUser: false })),
       ]
         .sort((a, b) => b.currentStreak - a.currentStreak)
-        .slice(0, 10) // Top 10
-    : friends.slice(0, 10);
-
-  const getPodiumPosition = (index: number) => {
-    if (index === 0) return 'first';
-    if (index === 1) return 'second';
-    if (index === 2) return 'third';
-    return null;
-  };
-
-  const getPodiumHeight = (position: string | null) => {
-    if (position === 'first') return 120;
-    if (position === 'second') return 90;
-    if (position === 'third') return 70;
-    return 0;
-  };
+        .slice(0, 10)
+    : friends.map(f => ({ ...f, isCurrentUser: false })).slice(0, 10);
 
   const topThree = leaderboard.slice(0, 3);
   const rest = leaderboard.slice(3);
+
+  const handleShareLink = async () => {
+    if (!shareLink) return;
+
+    try {
+      const message = `Join me on FlowState! Add me as a friend: ${shareLink}`;
+
+      if (Platform.OS === 'web') {
+        if (navigator.share) {
+          await navigator.share({ text: message });
+        } else {
+          await Clipboard.setStringAsync(shareLink);
+          Alert.alert('Success', 'Link copied to clipboard!');
+        }
+      } else {
+        const isAvailable = await Sharing.isAvailableAsync();
+        if (isAvailable) {
+          await Share.share({ message });
+        } else {
+          await Clipboard.setStringAsync(shareLink);
+          Alert.alert('Success', 'Link copied to clipboard!');
+        }
+      }
+    } catch (error) {
+      logger.error('Error sharing link:', error);
+    }
+  };
+
+  const renderPodium = () => {
+    if (topThree.length === 0) return null;
+
+    const first = topThree[0];
+    const second = topThree[1];
+    const third = topThree[2];
+
+    return (
+      <View style={styles.podiumRow}>
+        <View style={styles.podiumSlotWrap}>
+          {second ? (
+            <PodiumSlot user={second} rank={2} colors={colors} />
+          ) : (
+            <View style={styles.podiumPlaceholder} />
+          )}
+        </View>
+        <View style={styles.podiumSlotWrap}>
+          <PodiumSlot user={first} rank={1} colors={colors} />
+        </View>
+        <View style={styles.podiumSlotWrap}>
+          {third ? (
+            <PodiumSlot user={third} rank={3} colors={colors} />
+          ) : (
+            <View style={styles.podiumPlaceholder} />
+          )}
+        </View>
+      </View>
+    );
+  };
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <ScrollView
         style={styles.scrollView}
-        contentContainerStyle={styles.contentContainer}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
-        }
+        contentContainerStyle={[styles.contentContainer, { paddingTop: insets.top + 12 }]}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
         <View style={styles.header}>
-          <Text style={[styles.title, { color: colors.text }]}>Leaderboard</Text>
-          <Text style={[styles.subtitle, { color: colors.icon }]}>
-            Top performers by streak
-          </Text>
+          <Image
+            source={require('@/assets/images/logo.png')}
+            style={styles.headerLogo}
+            resizeMode="contain"
+          />
+          <Text style={[styles.headerTitle, { color: colors.text }]}>Social</Text>
+          <TouchableOpacity
+            style={[styles.addButton, { backgroundColor: Brand.primary + '15' }]}
+            onPress={() => router.push('/(tabs)/friends')}
+          >
+            <Ionicons name="add" size={22} color={Brand.primary} />
+          </TouchableOpacity>
         </View>
 
-        {topThree.length > 0 && (
-          <View style={styles.podiumContainer}>
-            {/* Second Place */}
-            {topThree.length > 1 && (
-              <View style={styles.podiumItem}>
-                <View style={[styles.podiumBase, { height: getPodiumHeight('second') }]}>
-                  <LinearGradient
-                    colors={['#C0C0C0', '#A0A0A0']}
-                    style={styles.podiumGradient}
-                  >
-                    <View style={styles.medalContainer}>
-                      <Ionicons name="medal" size={32} color="#FFFFFF" />
-                    </View>
-                    <Text style={styles.podiumRank}>2</Text>
-                    <View style={[styles.podiumAvatar, { backgroundColor: '#C0C0C0' }]}>
-                      <Text style={styles.podiumAvatarText}>
-                        {topThree[1].username.charAt(0).toUpperCase()}
-                      </Text>
-                    </View>
-                    <Text style={styles.podiumName} numberOfLines={1}>
-                      {topThree[1].username}
-                    </Text>
-                    <Text style={styles.podiumStreak}>
-                      🔥 {topThree[1].currentStreak}
-                    </Text>
-                  </LinearGradient>
+        {leaderboard.length > 0 ? (
+          <>
+            {renderPodium()}
+
+            {rest.length > 0 && (
+              <View style={styles.rankingSection}>
+                <Text style={[styles.sectionLabel, { color: colors.icon }]}>GLOBAL RANKING</Text>
+                <View style={[styles.rankingCard, { backgroundColor: colors.surface, borderColor: colors.icon + '15' }]}>
+                  {rest.map((user, index) => {
+                    const rank = index + 4;
+                    const tagline = user.isCurrentUser
+                      ? 'Keep it up!'
+                      : RANK_TAGLINES[index % RANK_TAGLINES.length];
+
+                    return (
+                      <View
+                        key={user.id}
+                        style={[
+                          styles.rankRow,
+                          user.isCurrentUser && {
+                            backgroundColor: Brand.primary + '12',
+                            borderRadius: 14,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.rankNumber,
+                            { color: user.isCurrentUser ? Brand.primary : colors.icon },
+                          ]}
+                        >
+                          {rank}
+                        </Text>
+                        <UserAvatar
+                          key={`${user.id}-${user.photoUri ?? 'none'}`}
+                          uri={user.photoUri}
+                          name={user.username}
+                          size={44}
+                          borderColor={user.isCurrentUser ? Brand.primary : colors.icon + '40'}
+                          borderWidth={2}
+                          textColor={Brand.primary}
+                        />
+                        <View style={styles.rankCopy}>
+                          <Text
+                            style={[
+                              styles.rankName,
+                              { color: user.isCurrentUser ? Brand.primary : colors.text },
+                            ]}
+                          >
+                            {user.isCurrentUser ? 'You' : user.username}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.rankTagline,
+                              { color: user.isCurrentUser ? Brand.primary + 'CC' : colors.icon },
+                            ]}
+                          >
+                            {tagline}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.rankStreak,
+                            { color: user.isCurrentUser ? Brand.primary : colors.text },
+                          ]}
+                        >
+                          🔥 {user.currentStreak}
+                        </Text>
+                      </View>
+                    );
+                  })}
                 </View>
               </View>
             )}
 
-            {/* First Place */}
-            {topThree.length > 0 && (
-              <View style={styles.podiumItem}>
-                <View style={[styles.podiumBase, styles.firstPlace, { height: getPodiumHeight('first') }]}>
-                  <LinearGradient
-                    colors={['#FFD700', '#FFA500']}
-                    style={styles.podiumGradient}
-                  >
-                    <View style={styles.crownContainer}>
-                      <Ionicons name="trophy" size={40} color="#FFFFFF" />
-                    </View>
-                    <Text style={styles.podiumRank}>1</Text>
-                    <View style={[styles.podiumAvatar, styles.firstAvatar, { backgroundColor: '#FFD700' }]}>
-                      <Text style={styles.podiumAvatarText}>
-                        {topThree[0].username.charAt(0).toUpperCase()}
-                      </Text>
-                    </View>
-                    <Text style={styles.podiumName} numberOfLines={1}>
-                      {topThree[0].username}
-                    </Text>
-                    <Text style={styles.podiumStreak}>
-                      🔥 {topThree[0].currentStreak}
-                    </Text>
-                  </LinearGradient>
-                </View>
-              </View>
-            )}
-
-            {/* Third Place */}
-            {topThree.length > 2 && (
-              <View style={styles.podiumItem}>
-                <View style={[styles.podiumBase, { height: getPodiumHeight('third') }]}>
-                  <LinearGradient
-                    colors={['#CD7F32', '#A0522D']}
-                    style={styles.podiumGradient}
-                  >
-                    <View style={styles.medalContainer}>
-                      <Ionicons name="medal" size={32} color="#FFFFFF" />
-                    </View>
-                    <Text style={styles.podiumRank}>3</Text>
-                    <View style={[styles.podiumAvatar, { backgroundColor: '#CD7F32' }]}>
-                      <Text style={styles.podiumAvatarText}>
-                        {topThree[2].username.charAt(0).toUpperCase()}
-                      </Text>
-                    </View>
-                    <Text style={styles.podiumName} numberOfLines={1}>
-                      {topThree[2].username}
-                    </Text>
-                    <Text style={styles.podiumStreak}>
-                      🔥 {topThree[2].currentStreak}
-                    </Text>
-                  </LinearGradient>
-                </View>
-              </View>
-            )}
-          </View>
-        )}
-
-        {rest.length > 0 && (
-          <View style={styles.restList}>
-            <Text style={[styles.sectionTitle, { color: colors.text }]}>Other Rankings</Text>
-            {rest.map((user, index) => (
-              <View
-                key={user.id}
-                style={[
-                  styles.rankItem,
-                  {
-                    backgroundColor: user.isCurrentUser ? '#FF8C42' + '20' : colors.background,
-                    borderColor: user.isCurrentUser ? '#FF8C42' : colors.icon + '20',
-                  },
-                ]}
-              >
-                <View style={styles.rankLeft}>
-                  <Text style={[styles.rankNumber, { color: colors.icon }]}>
-                    {index + 4}
-                  </Text>
-                  <View style={[styles.rankAvatar, { backgroundColor: '#FF8C42' + '30' }]}>
-                    <Text style={[styles.rankAvatarText, { color: '#FF8C42' }]}>
-                      {user.username.charAt(0).toUpperCase()}
-                    </Text>
-                  </View>
-                  <Text style={[styles.rankName, { color: colors.text }]}>
-                    {user.username}
-                    {user.isCurrentUser && (
-                      <Text style={[styles.youLabel, { color: '#FF8C42' }]}> (You)</Text>
-                    )}
-                  </Text>
-                </View>
-                <Text style={[styles.rankStreak, { color: colors.text }]}>
-                  🔥 {user.currentStreak}
-                </Text>
-              </View>
-            ))}
-          </View>
-        )}
-
-        {leaderboard.length === 0 && (
+            <InviteFriendsCard onShare={handleShareLink} />
+          </>
+        ) : (
           <View style={styles.emptyState}>
             <Ionicons name="trophy-outline" size={64} color={colors.icon} />
-            <Text style={[styles.emptyText, { color: colors.text }]}>
-              No rankings yet
-            </Text>
+            <Text style={[styles.emptyText, { color: colors.text }]}>No rankings yet</Text>
             <Text style={[styles.emptySubtext, { color: colors.icon }]}>
               Add friends to see the leaderboard!
             </Text>
+            <View style={styles.emptyInviteCard}>
+              <InviteFriendsCard onShare={handleShareLink} />
+            </View>
           </View>
         )}
       </ScrollView>
@@ -249,150 +341,146 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
-    padding: 20,
-    paddingBottom: 40,
+    paddingHorizontal: 20,
+    paddingBottom: 130,
   },
   header: {
-    marginTop: 20,
-    marginBottom: 32,
-    alignItems: 'center',
-  },
-  title: {
-    fontSize: 32,
-    fontWeight: 'bold',
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 16,
-  },
-  podiumContainer: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'flex-end',
-    marginBottom: 40,
-    paddingHorizontal: 10,
-  },
-  podiumItem: {
-    flex: 1,
-    alignItems: 'center',
-    maxWidth: (width - 60) / 3,
-  },
-  podiumBase: {
-    width: '100%',
-    borderRadius: 16,
-    overflow: 'hidden',
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-  },
-  firstPlace: {
-    marginHorizontal: 8,
-  },
-  podiumGradient: {
-    padding: 12,
-    alignItems: 'center',
-    minHeight: 120,
-    justifyContent: 'flex-end',
-  },
-  crownContainer: {
-    position: 'absolute',
-    top: -20,
-  },
-  medalContainer: {
-    marginBottom: 4,
-  },
-  podiumRank: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
-    marginBottom: 8,
-  },
-  podiumAvatar: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
-    borderWidth: 3,
-    borderColor: '#FFFFFF',
-  },
-  firstAvatar: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    borderWidth: 4,
-  },
-  podiumAvatarText: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
-  },
-  podiumName: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#FFFFFF',
-    marginBottom: 4,
-    textAlign: 'center',
-  },
-  podiumStreak: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
-  },
-  restList: {
-    marginTop: 8,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    marginBottom: 12,
-  },
-  rankItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 8,
+    marginBottom: 28,
   },
-  rankLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  headerLogo: {
+    width: 36,
+    height: 36,
+  },
+  headerTitle: {
+    fontSize: 22,
+    fontWeight: '800',
     flex: 1,
+    textAlign: 'center',
   },
-  rankNumber: {
-    fontSize: 16,
-    fontWeight: '600',
-    width: 30,
-  },
-  rankAvatar: {
+  addButton: {
     width: 40,
     height: 40,
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
   },
-  rankAvatarText: {
-    fontSize: 16,
-    fontWeight: 'bold',
+  podiumRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    marginBottom: 32,
+    gap: 8,
   },
-  rankName: {
-    fontSize: 16,
-    fontWeight: '600',
+  podiumSlotWrap: {
+    width: PODIUM_SLOT_WIDTH,
+    alignItems: 'center',
+  },
+  podiumPlaceholder: {
+    width: PODIUM_SLOT_WIDTH,
+  },
+  podiumSlot: {
+    alignItems: 'center',
+    width: '100%',
+  },
+  podiumAvatarWrap: {
+    position: 'relative',
+    marginBottom: 8,
+  },
+  crownBadge: {
+    position: 'absolute',
+    top: -6,
+    alignSelf: 'center',
+    zIndex: 2,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rankBadge: {
+    position: 'absolute',
+    bottom: -2,
+    right: -2,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+  rankBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  podiumName: {
+    fontSize: 14,
+    fontWeight: '700',
+    marginBottom: 2,
+    maxWidth: PODIUM_SLOT_WIDTH - 4,
+    textAlign: 'center',
+  },
+  podiumStreak: {
+    fontSize: 15,
+    fontWeight: '800',
+    marginBottom: 10,
+  },
+  podiumBlock: {
+    width: '100%',
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  rankingSection: {
+    marginBottom: 24,
+  },
+  sectionLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+    marginBottom: 10,
+  },
+  rankingCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 8,
+    gap: 4,
+  },
+  rankRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    gap: 12,
+  },
+  rankNumber: {
+    width: 22,
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  rankCopy: {
     flex: 1,
   },
-  youLabel: {
-    fontSize: 14,
-    fontWeight: '400',
+  rankName: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  rankTagline: {
+    fontSize: 12,
+    fontWeight: '500',
+    marginTop: 2,
   },
   rankStreak: {
-    fontSize: 16,
-    fontWeight: '600',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  emptyInviteCard: {
+    width: '100%',
+    marginTop: 24,
   },
   emptyState: {
     alignItems: 'center',

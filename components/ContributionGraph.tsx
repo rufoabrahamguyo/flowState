@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { Colors } from '@/constants/theme';
 import { Task } from '@/utils/storage';
@@ -123,19 +123,19 @@ export const ContributionGraph: React.FC<ContributionGraphProps> = ({
   const getColorForLevel = (level: number): string => {
     // GitHub-style colors
     const colorsLight = [
-      '#EBEDF0', // No activity
-      '#9BE9A8', // Level 1 - light green
-      '#40C463', // Level 2 - medium green
-      '#30A14E', // Level 3 - dark green
-      '#216E39', // Level 4 - darkest green
+      '#EBEDF0',
+      '#B8D4FF',
+      '#6BA3FF',
+      '#3A86FF',
+      '#1B5FD4',
     ];
     
     const colorsDark = [
-      '#161B22', // No activity
-      '#0E4429', // Level 1
-      '#006D32', // Level 2
-      '#26A641', // Level 3
-      '#39D353', // Level 4
+      '#12121A',
+      '#1A2A4A',
+      '#1E4A8A',
+      '#3A86FF',
+      '#5CE1E6',
     ];
     
     return colorScheme === 'dark' ? colorsDark[level] : colorsLight[level];

@@ -7,48 +7,47 @@ import {
   RefreshControl,
   TouchableOpacity,
   Alert,
-  Modal,
-  Platform,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { Colors } from '@/constants/theme';
+import { Brand, Colors } from '@/constants/theme';
 import { StorageService, Task } from '@/utils/storage';
 import {
   markTaskComplete,
-  getTodayDate,
   isTaskCompletedToday,
 } from '@/utils/streak';
 import { rescheduleAllNotifications, requestNotificationPermissions } from '@/utils/notifications';
 import { TaskCard } from '@/components/TaskCard';
 import { ProgressBar } from '@/components/ProgressBar';
+import { CalendarModal } from '@/components/CalendarModal';
+import { DayBriefingCard } from '@/components/DayBriefingCard';
+import { SecretaryChat } from '@/components/SecretaryChat';
+import { ConfettiCelebration } from '@/components/ConfettiCelebration';
+import { formatDateToISO } from '@/utils/date';
 import { logger } from '@/utils/logger';
+
+type TodoFilter = 'all' | 'open' | 'priority' | 'done';
+
+const priorityRank = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
 
 export default function TodosScreen() {
   const router = useRouter();
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme ?? 'light'];
+  const insets = useSafeAreaInsets();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [refreshing, setRefreshing] = useState(false);
-  const [selectedDate, setSelectedDate] = useState<string>(() => {
-    // Default to today's date in YYYY-MM-DD format
-    const today = new Date();
-    const year = today.getFullYear();
-    const month = String(today.getMonth() + 1).padStart(2, '0');
-    const day = String(today.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  });
+  const [activeFilter, setActiveFilter] = useState<TodoFilter>('open');
+  const [selectedDate, setSelectedDate] = useState<string>(() => formatDateToISO(new Date()));
   const [showCalendar, setShowCalendar] = useState(false);
-  const [calendarMonth, setCalendarMonth] = useState(new Date());
-
-  // Format date to YYYY-MM-DD
-  const formatDate = (date: Date): string => {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
+  const [secretaryVisible, setSecretaryVisible] = useState(false);
+  const [confettiTrigger, setConfettiTrigger] = useState(0);
 
   const loadData = useCallback(async () => {
     const loadedTasks = await StorageService.getTasks();
@@ -67,8 +66,11 @@ export default function TodosScreen() {
       return !task.repeatDays || task.repeatDays.length === 0 || task.repeatDays.includes(todayDayOfWeek);
     });
     
-    // Sort tasks by scheduled time
-    filteredTasks.sort((a, b) => a.scheduledTime.localeCompare(b.scheduledTime));
+    filteredTasks.sort((a, b) => {
+      const priorityDiff = priorityRank[a.priority ?? 'medium'] - priorityRank[b.priority ?? 'medium'];
+      if (priorityDiff !== 0) return priorityDiff;
+      return a.scheduledTime.localeCompare(b.scheduledTime);
+    });
     
     setTasks(filteredTasks);
     
@@ -76,11 +78,6 @@ export default function TodosScreen() {
     await requestNotificationPermissions();
     await rescheduleAllNotifications(todoTasks);
   }, [selectedDate]);
-
-  // Get calendar days for current month
-  const getCalendarDaysForMonth = () => {
-    return getCalendarDays(calendarMonth);
-  };
 
   useEffect(() => {
     loadData();
@@ -101,6 +98,7 @@ export default function TodosScreen() {
 
   const handleToggleTask = async (taskId: string, completed: boolean) => {
     await markTaskComplete(taskId, completed);
+    if (completed) setConfettiTrigger(prev => prev + 1);
     await loadData();
   };
 
@@ -129,54 +127,106 @@ export default function TodosScreen() {
     setRefreshing(false);
   }, [loadData]);
 
+  const visibleTasks = tasks.filter((task) => {
+    const isDone = isTaskCompletedToday(task);
+    if (activeFilter === 'open') return !isDone;
+    if (activeFilter === 'priority') return !isDone && (task.priority ?? 'medium') === 'high';
+    if (activeFilter === 'done') return isDone;
+    return true;
+  });
   const completedCount = tasks.filter(task => isTaskCompletedToday(task)).length;
   const totalCount = tasks.length;
+  const openCount = tasks.filter(task => !isTaskCompletedToday(task)).length;
+  const highCount = tasks.filter(task => !isTaskCompletedToday(task) && (task.priority ?? 'medium') === 'high').length;
+  const doneCount = completedCount;
+  const filterOptions = [
+    { value: 'open' as const, label: `Open ${openCount}` },
+    { value: 'priority' as const, label: `High ${highCount}` },
+    { value: 'all' as const, label: `All ${totalCount}` },
+    { value: 'done' as const, label: `Done ${doneCount}` },
+  ];
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <ScrollView
         style={styles.scrollView}
-        contentContainerStyle={styles.contentContainer}
+        contentContainerStyle={[styles.contentContainer, { paddingTop: insets.top + 16 }]}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
       >
         <View style={styles.header}>
-          <Text style={[styles.title, { color: colors.text }]}>To-Do List</Text>
-          <TouchableOpacity
-            onPress={() => setShowCalendar(true)}
-            style={styles.dateSelector}
-          >
-            <Ionicons name="calendar-outline" size={20} color={colors.text} />
-            <Text style={[styles.dateSelectorText, { color: colors.text }]}>
-              {new Date(selectedDate + 'T00:00:00').toLocaleDateString('en-US', { 
-                weekday: 'long', 
-                year: 'numeric', 
-                month: 'long', 
-                day: 'numeric' 
-              })}
-            </Text>
-            <Ionicons name="chevron-down" size={20} color={colors.icon} />
-          </TouchableOpacity>
+          <View style={styles.headerTop}>
+            <Text style={[styles.title, { color: colors.text }]}>To-Do</Text>
+            <TouchableOpacity
+              onPress={() => setShowCalendar(true)}
+              style={[styles.dateButton, { backgroundColor: colors.icon + '12' }]}
+              accessibilityRole="button"
+              accessibilityLabel="Select date"
+            >
+              <Ionicons name="calendar-outline" size={16} color={colors.tint} />
+              <Text style={[styles.dateButtonText, { color: colors.text }]}>
+                {new Date(selectedDate + 'T00:00:00').toLocaleDateString('en-US', {
+                  weekday: 'short',
+                  month: 'short',
+                  day: 'numeric',
+                })}
+              </Text>
+              <Ionicons name="chevron-down" size={14} color={colors.icon} />
+            </TouchableOpacity>
+          </View>
         </View>
+
+        <DayBriefingCard
+          tasks={tasks}
+          colors={colors}
+          onAskSecretary={() => setSecretaryVisible(true)}
+        />
 
         {totalCount > 0 && (
           <ProgressBar completed={completedCount} total={totalCount} />
         )}
 
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRow}
+        >
+          {filterOptions.map((option) => {
+            const isSelected = activeFilter === option.value;
+            return (
+              <TouchableOpacity
+                key={option.value}
+                style={[
+                  styles.filterChip,
+                  {
+                    backgroundColor: isSelected ? Brand.primary : 'transparent',
+                    borderColor: isSelected ? Brand.primary : colors.icon + '40',
+                  },
+                ]}
+                onPress={() => setActiveFilter(option.value)}
+              >
+                <Text style={[styles.filterChipText, { color: isSelected ? '#FFFFFF' : colors.text }]}>
+                  {option.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
         <View style={styles.tasksContainer}>
-          {tasks.length === 0 ? (
+          {visibleTasks.length === 0 ? (
             <View style={styles.emptyState}>
               <Ionicons name="checkmark-circle-outline" size={64} color={colors.icon} />
               <Text style={[styles.emptyText, { color: colors.text }]}>
-                No to-dos today
+                {tasks.length === 0 ? 'No to-dos today' : 'Nothing in this view'}
               </Text>
               <Text style={[styles.emptySubtext, { color: colors.icon }]}>
-                Add your first to-do to get started!
+                {tasks.length === 0 ? 'Add your first to-do to get started!' : 'Try another filter or add a new to-do.'}
               </Text>
             </View>
           ) : (
-            tasks.map((task) => (
+            visibleTasks.map((task) => (
               <TaskCard
                 key={task.id}
                 task={task}
@@ -189,128 +239,47 @@ export default function TodosScreen() {
       </ScrollView>
 
       <TouchableOpacity
+        style={styles.secretaryBtn}
+        onPress={() => setSecretaryVisible(true)}
+        activeOpacity={0.85}
+        accessibilityRole="button"
+        accessibilityLabel="Open AI secretary"
+      >
+        <Ionicons name="sparkles" size={15} color="#FFFFFF" />
+        <Text style={styles.secretaryBtnText}>Ask Alex</Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity
         style={styles.fab}
         onPress={() => router.push('/add-task?type=todo')}
         activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel="Add to-do"
       >
         <Ionicons name="add" size={32} color="#FFFFFF" />
       </TouchableOpacity>
 
-      {/* Calendar Modal */}
-      <Modal
+      <SecretaryChat
+        visible={secretaryVisible}
+        onClose={() => setSecretaryVisible(false)}
+        tasks={tasks}
+        colors={colors}
+        isDark={colorScheme === 'dark'}
+        onTaskCreated={loadData}
+      />
+
+      <CalendarModal
         visible={showCalendar}
-        transparent={true}
-        animationType="slide"
-        onRequestClose={() => setShowCalendar(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.calendarContainer, { backgroundColor: colors.background }]}>
-            <View style={styles.calendarHeader}>
-              <TouchableOpacity
-                onPress={() => {
-                  const prevMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1);
-                  setCalendarMonth(prevMonth);
-                }}
-              >
-                <Ionicons name="chevron-back" size={24} color={colors.text} />
-              </TouchableOpacity>
-              <Text style={[styles.calendarMonthText, { color: colors.text }]}>
-                {calendarMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
-              </Text>
-              <TouchableOpacity
-                onPress={() => {
-                  const nextMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1);
-                  setCalendarMonth(nextMonth);
-                }}
-              >
-                <Ionicons name="chevron-forward" size={24} color={colors.text} />
-              </TouchableOpacity>
-            </View>
-            
-            <View style={styles.calendarWeekDays}>
-              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
-                <Text key={day} style={[styles.weekDayText, { color: colors.icon }]}>
-                  {day}
-                </Text>
-              ))}
-            </View>
-            
-            <View style={styles.calendarGrid}>
-              {getCalendarDaysForMonth().map((date, index) => {
-                if (!date) {
-                  return <View key={`empty-${index}`} style={styles.calendarDay} />;
-                }
-                
-                const dateStr = formatDate(date);
-                const isSelected = selectedDate === dateStr;
-                const isToday = formatDate(new Date()) === dateStr;
-                
-                return (
-                  <TouchableOpacity
-                    key={dateStr}
-                    style={[
-                      styles.calendarDay,
-                      isSelected && { backgroundColor: '#FF8C42', borderRadius: 8 },
-                      isToday && !isSelected && { borderWidth: 2, borderColor: '#FF8C42', borderRadius: 8 },
-                    ]}
-                    onPress={() => {
-                      const formattedDate = formatDate(date);
-                      setSelectedDate(formattedDate);
-                      setShowCalendar(false);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.calendarDayText,
-                        {
-                          color: isSelected ? '#FFFFFF' : colors.text,
-                          fontWeight: isToday ? '600' : '400',
-                        },
-                      ]}
-                    >
-                      {date.getDate()}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-            
-            <TouchableOpacity
-              style={[styles.calendarCloseButton, { backgroundColor: '#FF8C42' }]}
-              onPress={() => setShowCalendar(false)}
-            >
-              <Text style={styles.calendarCloseButtonText}>Close</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+        onClose={() => setShowCalendar(false)}
+        selectedDate={selectedDate}
+        onSelectDate={setSelectedDate}
+        colors={colors}
+      />
+
+      <ConfettiCelebration trigger={confettiTrigger} />
     </View>
   );
 }
-
-// Helper function to get calendar days
-const getCalendarDays = (calendarMonth: Date) => {
-  const year = calendarMonth.getFullYear();
-  const month = calendarMonth.getMonth();
-  const firstDay = new Date(year, month, 1);
-  const lastDay = new Date(year, month + 1, 0);
-  const daysInMonth = lastDay.getDate();
-  const startingDayOfWeek = firstDay.getDay();
-  
-  const days: (Date | null)[] = [];
-  
-  // Add empty cells for days before the first day of the month
-  for (let i = 0; i < startingDayOfWeek; i++) {
-    days.push(null);
-  }
-  
-  // Add all days of the month
-  for (let day = 1; day <= daysInMonth; day++) {
-    days.push(new Date(year, month, day));
-  }
-  
-  return days;
-};
 
 const styles = StyleSheet.create({
   container: {
@@ -320,23 +289,52 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
-    padding: 20,
-    paddingBottom: 100,
+    paddingHorizontal: 20,
+    paddingBottom: 130,
   },
   header: {
-    marginTop: 20,
-    marginBottom: 8,
+    marginBottom: 12,
+  },
+  headerTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   title: {
-    fontSize: 32,
-    fontWeight: 'bold',
-    marginBottom: 4,
+    fontSize: 30,
+    fontWeight: '800',
+    letterSpacing: -0.5,
   },
-  subtitle: {
-    fontSize: 16,
+  dateButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  dateButtonText: {
+    fontSize: 13,
+    fontWeight: '700',
   },
   tasksContainer: {
     marginTop: 8,
+  },
+  filterRow: {
+    gap: 8,
+    paddingVertical: 10,
+  },
+  filterChip: {
+    borderWidth: 1,
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    minHeight: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterChipText: {
+    fontSize: 13,
+    fontWeight: '700',
   },
   emptyState: {
     alignItems: 'center',
@@ -353,89 +351,42 @@ const styles = StyleSheet.create({
     marginTop: 8,
     textAlign: 'center',
   },
+  secretaryBtn: {
+    position: 'absolute',
+    right: 20,
+    bottom: 168,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: Brand.purple,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    elevation: 8,
+    shadowColor: Brand.purple,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.4,
+    shadowRadius: 8,
+  },
+  secretaryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
   fab: {
     position: 'absolute',
     right: 20,
-    bottom: 20,
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: '#FF8C42', // Orange color
+    bottom: 100,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: Brand.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 8,
-    shadowColor: '#000',
+    elevation: 10,
+    shadowColor: Brand.primary,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4.65,
-  },
-  dateSelector: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 8,
-    paddingVertical: 8,
-  },
-  dateSelectorText: {
-    fontSize: 16,
-    flex: 1,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'flex-end',
-  },
-  calendarContainer: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 20,
-    paddingBottom: Platform.OS === 'ios' ? 40 : 20,
-  },
-  calendarHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  calendarMonthText: {
-    fontSize: 18,
-    fontWeight: '600',
-  },
-  calendarWeekDays: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    marginBottom: 10,
-  },
-  weekDayText: {
-    fontSize: 12,
-    fontWeight: '600',
-    width: 40,
-    textAlign: 'center',
-  },
-  calendarGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'flex-start',
-    marginBottom: 20,
-  },
-  calendarDay: {
-    width: '14.28%',
-    aspectRatio: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
-  },
-  calendarDayText: {
-    fontSize: 14,
-  },
-  calendarCloseButton: {
-    borderRadius: 12,
-    padding: 16,
-    alignItems: 'center',
-  },
-  calendarCloseButtonText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '600',
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
   },
 });

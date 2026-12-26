@@ -8,17 +8,22 @@ import {
   ScrollView,
   Platform,
   Alert,
-  Modal,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { Colors } from '@/constants/theme';
+import { Brand, Colors } from '@/constants/theme';
 import { StorageService, Task } from '@/utils/storage';
+import { generateTaskId } from '@/utils/cloudSync';
 import { scheduleTaskNotification, requestNotificationPermissions } from '@/utils/notifications';
 import { logger } from '@/utils/logger';
 import { Validation } from '@/utils/validation';
+import { formatTimeDisplay, getDefaultScheduledTime } from '@/utils/time';
+import { CalendarModal } from '@/components/CalendarModal';
+import { PaywallModal } from '@/components/PaywallModal';
+import { SubscriptionService } from '@/utils/subscription';
+import { ProFeature } from '@/constants/subscription';
 
 const ITEM_HEIGHT = 50;
 const VISIBLE_ITEMS = 3;
@@ -31,13 +36,19 @@ export default function AddTaskScreen() {
   const colors = Colors[colorScheme ?? 'light'];
   const insets = useSafeAreaInsets();
   const [name, setName] = useState('');
-  const [scheduledTime, setScheduledTime] = useState('00:00');
-  const [selectedHour, setSelectedHour] = useState(0);
-  const [selectedMinute, setSelectedMinute] = useState(0);
+  const [description, setDescription] = useState('');
+  const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium');
+  const [energy, setEnergy] = useState<'low' | 'medium' | 'high'>('medium');
+  const [estimateMinutes, setEstimateMinutes] = useState(25);
+  const defaultTime = getDefaultScheduledTime();
+  const [scheduledTime, setScheduledTime] = useState(defaultTime.value);
+  const [selectedHour, setSelectedHour] = useState(defaultTime.hour);
+  const [selectedMinute, setSelectedMinute] = useState(defaultTime.minute);
   const [repeatDays, setRepeatDays] = useState<number[]>([]); // Default: no days selected
   const [dueDate, setDueDate] = useState<string>(''); // For todos: YYYY-MM-DD format
   const [showCalendar, setShowCalendar] = useState(false);
-  const [calendarMonth, setCalendarMonth] = useState(new Date());
+  const [paywallVisible, setPaywallVisible] = useState(false);
+  const [paywallFeature, setPaywallFeature] = useState<ProFeature>('unlimited_habits');
   const hourScrollRef = useRef<ScrollView>(null);
   const minuteScrollRef = useRef<ScrollView>(null);
 
@@ -47,12 +58,27 @@ export default function AddTaskScreen() {
     setScheduledTime(timeStr);
   }, [selectedHour, selectedMinute]);
 
-  // Set initial scroll positions
+  const scrollToTime = (hour: number, minute: number) => {
+    hourScrollRef.current?.scrollTo({ y: hour * ITEM_HEIGHT, animated: false });
+    minuteScrollRef.current?.scrollTo({ y: minute * ITEM_HEIGHT, animated: false });
+  };
+
+  const handleHourScroll = (offsetY: number) => {
+    const index = Math.round(offsetY / ITEM_HEIGHT);
+    setSelectedHour(Math.max(0, Math.min(23, index)));
+  };
+
+  const handleMinuteScroll = (offsetY: number) => {
+    const index = Math.round(offsetY / ITEM_HEIGHT);
+    setSelectedMinute(Math.max(0, Math.min(59, index)));
+  };
+
+  // Set initial scroll positions to the default time
   useEffect(() => {
-    setTimeout(() => {
-      hourScrollRef.current?.scrollTo({ y: selectedHour * ITEM_HEIGHT, animated: false });
-      minuteScrollRef.current?.scrollTo({ y: selectedMinute * ITEM_HEIGHT, animated: false });
+    const timer = setTimeout(() => {
+      scrollToTime(defaultTime.hour, defaultTime.minute);
     }, 100);
+    return () => clearTimeout(timer);
   }, []);
 
   const daysOfWeek = [
@@ -80,43 +106,17 @@ export default function AddTaskScreen() {
 
   const hours = Array.from({ length: 24 }, (_, i) => i);
   const minutes = Array.from({ length: 60 }, (_, i) => i);
-
-  // Format date to YYYY-MM-DD
-  const formatDate = (date: Date): string => {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
-
-  // Get calendar days for current month
-  const getCalendarDays = () => {
-    const year = calendarMonth.getFullYear();
-    const month = calendarMonth.getMonth();
-    const firstDay = new Date(year, month, 1);
-    const lastDay = new Date(year, month + 1, 0);
-    const daysInMonth = lastDay.getDate();
-    const startingDayOfWeek = firstDay.getDay();
-    
-    const days: (Date | null)[] = [];
-    
-    // Add empty cells for days before the first day of the month
-    for (let i = 0; i < startingDayOfWeek; i++) {
-      days.push(null);
-    }
-    
-    // Add all days of the month
-    for (let day = 1; day <= daysInMonth; day++) {
-      days.push(new Date(year, month, day));
-    }
-    
-    return days;
-  };
-
-  const handleDateSelect = (date: Date) => {
-    setDueDate(formatDate(date));
-    setShowCalendar(false);
-  };
+  const priorityOptions = [
+    { value: 'low' as const, label: 'Low', icon: 'flag-outline' as const },
+    { value: 'medium' as const, label: 'Medium', icon: 'flag' as const },
+    { value: 'high' as const, label: 'High', icon: 'alert-circle' as const },
+  ];
+  const energyOptions = [
+    { value: 'low' as const, label: 'Light', icon: 'battery-half-outline' as const },
+    { value: 'medium' as const, label: 'Steady', icon: 'flash-outline' as const },
+    { value: 'high' as const, label: 'Deep', icon: 'flame-outline' as const },
+  ];
+  const estimateOptions = [5, 15, 25, 45, 60, 90];
 
   const handleSave = async () => {
     if (!name.trim()) {
@@ -135,19 +135,25 @@ export default function AddTaskScreen() {
       return;
     }
 
-    if (taskType === 'todo') {
+    if (taskType === 'habit') {
+      const existing = await StorageService.getTasks();
+      const canAdd = await SubscriptionService.canAddHabit(existing);
+      if (!canAdd) {
+        setPaywallFeature('unlimited_habits');
+        setPaywallVisible(true);
+        return;
+      }
+      if (repeatDays.length === 0) {
+        Alert.alert('Error', 'Please select at least one day');
+        return;
+      }
+    } else {
       if (!dueDate) {
         Alert.alert('Error', 'Please select a due date');
         return;
       }
-      // Validate due date format
       if (!Validation.isValidDate(dueDate)) {
         Alert.alert('Error', 'Invalid due date format');
-        return;
-      }
-    } else {
-      if (repeatDays.length === 0) {
-        Alert.alert('Error', 'Please select at least one day');
         return;
       }
     }
@@ -159,15 +165,18 @@ export default function AddTaskScreen() {
     }
 
     const newTask: Task = {
-      id: Date.now().toString(),
+      id: generateTaskId(),
       name: Validation.sanitizeString(name.trim(), 100),
-      description: '',
+      description: Validation.sanitizeString(description.trim(), 180),
       scheduledTime,
       repeatDays: taskType === 'todo' ? [] : repeatDays,
       createdAt: new Date().toISOString(),
       completedDates: [],
       type: taskType,
       dueDate: taskType === 'todo' ? dueDate : undefined,
+      priority,
+      energy,
+      estimateMinutes,
     };
 
     try {
@@ -214,13 +223,106 @@ export default function AddTaskScreen() {
         <View style={styles.section}>
           <Text style={[styles.label, { color: colors.text }]}>Task Name</Text>
           <TextInput
-            style={[styles.input, { backgroundColor: colors.background, color: colors.text, borderColor: colors.icon + '40' }]}
+            style={[styles.input, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.icon + '20' }]}
             placeholder="Enter task name"
             placeholderTextColor={colors.icon}
             value={name}
             onChangeText={setName}
             autoFocus
           />
+        </View>
+
+        <View style={styles.section}>
+          <Text style={[styles.label, { color: colors.text }]}>Notes</Text>
+          <TextInput
+            style={[styles.input, styles.textArea, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.icon + '20' }]}
+            placeholder="Add context, link, or definition of done"
+            placeholderTextColor={colors.icon}
+            value={description}
+            onChangeText={setDescription}
+            multiline
+            maxLength={180}
+          />
+        </View>
+
+        <View style={styles.section}>
+          <Text style={[styles.label, { color: colors.text }]}>Priority</Text>
+          <View style={styles.segmentRow}>
+            {priorityOptions.map((option) => {
+              const isSelected = priority === option.value;
+              return (
+                <TouchableOpacity
+                  key={option.value}
+                  style={[
+                    styles.segmentButton,
+                    {
+                      backgroundColor: isSelected ? Brand.primary : 'transparent',
+                      borderColor: isSelected ? Brand.primary : colors.icon + '40',
+                    },
+                  ]}
+                  onPress={() => setPriority(option.value)}
+                >
+                  <Ionicons name={option.icon} size={16} color={isSelected ? '#FFFFFF' : colors.text} />
+                  <Text style={[styles.segmentText, { color: isSelected ? '#FFFFFF' : colors.text }]}>
+                    {option.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={[styles.label, { color: colors.text }]}>Energy</Text>
+          <View style={styles.segmentRow}>
+            {energyOptions.map((option) => {
+              const isSelected = energy === option.value;
+              return (
+                <TouchableOpacity
+                  key={option.value}
+                  style={[
+                    styles.segmentButton,
+                    {
+                      backgroundColor: isSelected ? Brand.cyan : 'transparent',
+                      borderColor: isSelected ? Brand.cyan : colors.icon + '40',
+                    },
+                  ]}
+                  onPress={() => setEnergy(option.value)}
+                >
+                  <Ionicons name={option.icon} size={16} color={isSelected ? '#FFFFFF' : colors.text} />
+                  <Text style={[styles.segmentText, { color: isSelected ? '#FFFFFF' : colors.text }]}>
+                    {option.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text style={[styles.label, { color: colors.text }]}>Focus Block</Text>
+          <View style={styles.estimateGrid}>
+            {estimateOptions.map((minutesValue) => {
+              const isSelected = estimateMinutes === minutesValue;
+              return (
+                <TouchableOpacity
+                  key={minutesValue}
+                  style={[
+                    styles.estimateButton,
+                    {
+                      backgroundColor: isSelected ? '#11181C' : 'transparent',
+                      borderColor: isSelected ? '#11181C' : colors.icon + '40',
+                    },
+                  ]}
+                  onPress={() => setEstimateMinutes(minutesValue)}
+                >
+                  <Text style={[styles.estimateText, { color: isSelected ? '#FFFFFF' : colors.text }]}>
+                    {minutesValue}m
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
         </View>
 
         {taskType === 'habit' ? (
@@ -235,8 +337,8 @@ export default function AddTaskScreen() {
                     style={[
                       styles.dayButton,
                       {
-                        backgroundColor: isSelected ? '#FF8C42' : 'transparent',
-                        borderColor: isSelected ? '#FF8C42' : colors.icon + '40',
+                        backgroundColor: isSelected ? Brand.primary : 'transparent',
+                        borderColor: isSelected ? Brand.primary : colors.icon + '40',
                       },
                     ]}
                     onPress={() => toggleDay(day.value)}
@@ -283,22 +385,32 @@ export default function AddTaskScreen() {
 
         <View style={styles.section}>
           <Text style={[styles.label, { color: colors.text }]}>Scheduled Time</Text>
+          <Text style={[styles.selectedTimePreview, { color: Brand.primary }]}>
+            {formatTimeDisplay(scheduledTime)}
+          </Text>
           <View style={[styles.timePickerContainer, { backgroundColor: colors.background, borderColor: colors.icon + '40' }]}>
             {/* Hour Picker */}
             <View style={styles.pickerColumn}>
               <ScrollView
                 ref={hourScrollRef}
+                nestedScrollEnabled
                 showsVerticalScrollIndicator={false}
                 snapToInterval={ITEM_HEIGHT}
                 decelerationRate="fast"
-                onMomentumScrollEnd={(event) => {
-                  const index = Math.round(event.nativeEvent.contentOffset.y / ITEM_HEIGHT);
-                  setSelectedHour(Math.max(0, Math.min(23, index)));
-                }}
+                onScrollEndDrag={(event) => handleHourScroll(event.nativeEvent.contentOffset.y)}
+                onMomentumScrollEnd={(event) => handleHourScroll(event.nativeEvent.contentOffset.y)}
                 contentContainerStyle={styles.pickerContent}
               >
                 {hours.map((hour) => (
-                  <View key={hour} style={[styles.pickerItem, { height: ITEM_HEIGHT }]}>
+                  <TouchableOpacity
+                    key={hour}
+                    style={[styles.pickerItem, { height: ITEM_HEIGHT }]}
+                    onPress={() => {
+                      setSelectedHour(hour);
+                      hourScrollRef.current?.scrollTo({ y: hour * ITEM_HEIGHT, animated: true });
+                    }}
+                    activeOpacity={0.7}
+                  >
                     <Text
                       style={[
                         styles.pickerItemText,
@@ -311,7 +423,7 @@ export default function AddTaskScreen() {
                     >
                       {hour.toString().padStart(2, '0')}
                     </Text>
-                  </View>
+                  </TouchableOpacity>
                 ))}
               </ScrollView>
             </View>
@@ -323,17 +435,24 @@ export default function AddTaskScreen() {
             <View style={styles.pickerColumn}>
               <ScrollView
                 ref={minuteScrollRef}
+                nestedScrollEnabled
                 showsVerticalScrollIndicator={false}
                 snapToInterval={ITEM_HEIGHT}
                 decelerationRate="fast"
-                onMomentumScrollEnd={(event) => {
-                  const index = Math.round(event.nativeEvent.contentOffset.y / ITEM_HEIGHT);
-                  setSelectedMinute(Math.max(0, Math.min(59, index)));
-                }}
+                onScrollEndDrag={(event) => handleMinuteScroll(event.nativeEvent.contentOffset.y)}
+                onMomentumScrollEnd={(event) => handleMinuteScroll(event.nativeEvent.contentOffset.y)}
                 contentContainerStyle={styles.pickerContent}
               >
                 {minutes.map((minute) => (
-                  <View key={minute} style={[styles.pickerItem, { height: ITEM_HEIGHT }]}>
+                  <TouchableOpacity
+                    key={minute}
+                    style={[styles.pickerItem, { height: ITEM_HEIGHT }]}
+                    onPress={() => {
+                      setSelectedMinute(minute);
+                      minuteScrollRef.current?.scrollTo({ y: minute * ITEM_HEIGHT, animated: true });
+                    }}
+                    activeOpacity={0.7}
+                  >
                     <Text
                       style={[
                         styles.pickerItemText,
@@ -346,7 +465,7 @@ export default function AddTaskScreen() {
                     >
                       {minute.toString().padStart(2, '0')}
                     </Text>
-                  </View>
+                  </TouchableOpacity>
                 ))}
               </ScrollView>
             </View>
@@ -358,101 +477,32 @@ export default function AddTaskScreen() {
       </ScrollView>
 
       {/* Calendar Modal */}
-      <Modal
+      <CalendarModal
         visible={showCalendar}
-        transparent={true}
-        animationType="slide"
-        onRequestClose={() => setShowCalendar(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.calendarContainer, { backgroundColor: colors.background }]}>
-            <View style={styles.calendarHeader}>
-              <TouchableOpacity
-                onPress={() => {
-                  const prevMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1);
-                  setCalendarMonth(prevMonth);
-                }}
-              >
-                <Ionicons name="chevron-back" size={24} color={colors.text} />
-              </TouchableOpacity>
-              <Text style={[styles.calendarMonthText, { color: colors.text }]}>
-                {calendarMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
-              </Text>
-              <TouchableOpacity
-                onPress={() => {
-                  const nextMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1);
-                  setCalendarMonth(nextMonth);
-                }}
-              >
-                <Ionicons name="chevron-forward" size={24} color={colors.text} />
-              </TouchableOpacity>
-            </View>
-            
-            <View style={styles.calendarWeekDays}>
-              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
-                <Text key={day} style={[styles.weekDayText, { color: colors.icon }]}>
-                  {day}
-                </Text>
-              ))}
-            </View>
-            
-            <View style={styles.calendarGrid}>
-              {getCalendarDays().map((date, index) => {
-                if (!date) {
-                  return <View key={`empty-${index}`} style={styles.calendarDay} />;
-                }
-                
-                const dateStr = formatDate(date);
-                const isSelected = dueDate === dateStr;
-                const isToday = formatDate(new Date()) === dateStr;
-                const isPast = date < new Date() && !isToday;
-                
-                return (
-                  <TouchableOpacity
-                    key={dateStr}
-                    style={[
-                      styles.calendarDay,
-                      isSelected && { backgroundColor: '#FF8C42', borderRadius: 8 },
-                      isToday && !isSelected && { borderWidth: 2, borderColor: '#FF8C42', borderRadius: 8 },
-                    ]}
-                    onPress={() => handleDateSelect(date)}
-                    disabled={isPast}
-                  >
-                    <Text
-                      style={[
-                        styles.calendarDayText,
-                        {
-                          color: isPast ? colors.icon + '60' : isSelected ? '#FFFFFF' : colors.text,
-                          fontWeight: isToday ? '600' : '400',
-                        },
-                      ]}
-                    >
-                      {date.getDate()}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-            
-            <TouchableOpacity
-              style={[styles.calendarCloseButton, { backgroundColor: '#FF8C42' }]}
-              onPress={() => setShowCalendar(false)}
-            >
-              <Text style={styles.calendarCloseButtonText}>Close</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+        onClose={() => setShowCalendar(false)}
+        selectedDate={dueDate}
+        onSelectDate={setDueDate}
+        colors={colors}
+        disablePastDates
+      />
 
       <View style={[styles.footer, { borderTopColor: colors.icon + '20' }]}>
         <TouchableOpacity
           style={styles.saveButton}
           onPress={handleSave}
           activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel="Save task"
         >
           <Text style={styles.saveButtonText}>Save Task</Text>
         </TouchableOpacity>
       </View>
+      <PaywallModal
+        visible={paywallVisible}
+        onClose={() => setPaywallVisible(false)}
+        feature={paywallFeature}
+        colors={colors}
+      />
     </View>
   );
 }
@@ -494,13 +544,49 @@ const styles = StyleSheet.create({
   },
   input: {
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 14,
     padding: 16,
     fontSize: 16,
   },
   textArea: {
     height: 100,
     textAlignVertical: 'top',
+  },
+  segmentRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  segmentButton: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 6,
+    paddingHorizontal: 8,
+  },
+  segmentText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  estimateGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  estimateButton: {
+    width: '30.8%',
+    minHeight: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  estimateText: {
+    fontSize: 14,
+    fontWeight: '700',
   },
   daysContainer: {
     flexDirection: 'row',
@@ -522,6 +608,12 @@ const styles = StyleSheet.create({
   daysHint: {
     fontSize: 12,
     marginTop: 8,
+  },
+  selectedTimePreview: {
+    fontSize: 28,
+    fontWeight: '800',
+    textAlign: 'center',
+    marginBottom: 12,
   },
   timePickerContainer: {
     height: ITEM_HEIGHT * VISIBLE_ITEMS,
@@ -568,20 +660,21 @@ const styles = StyleSheet.create({
     paddingBottom: Platform.OS === 'ios' ? 40 : 20,
   },
   saveButton: {
-    borderRadius: 12,
-    padding: 16,
+    borderRadius: 16,
+    padding: 18,
     alignItems: 'center',
-    backgroundColor: '#FF8C42', // Orange color
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 3.84,
+    backgroundColor: Brand.primary,
+    elevation: 8,
+    shadowColor: Brand.primary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
   },
   saveButtonText: {
     color: '#FFFFFF',
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   dateButton: {
     flexDirection: 'row',
@@ -594,63 +687,5 @@ const styles = StyleSheet.create({
   dateButtonText: {
     flex: 1,
     fontSize: 16,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'flex-end',
-  },
-  calendarContainer: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 20,
-    paddingBottom: Platform.OS === 'ios' ? 40 : 20,
-  },
-  calendarHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  calendarMonthText: {
-    fontSize: 18,
-    fontWeight: '600',
-  },
-  calendarWeekDays: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    marginBottom: 10,
-  },
-  weekDayText: {
-    fontSize: 12,
-    fontWeight: '600',
-    width: 40,
-    textAlign: 'center',
-  },
-  calendarGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'flex-start',
-    marginBottom: 20,
-  },
-  calendarDay: {
-    width: '14.28%',
-    aspectRatio: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
-  },
-  calendarDayText: {
-    fontSize: 14,
-  },
-  calendarCloseButton: {
-    borderRadius: 12,
-    padding: 16,
-    alignItems: 'center',
-  },
-  calendarCloseButtonText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '600',
   },
 });
